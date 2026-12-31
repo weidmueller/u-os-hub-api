@@ -164,7 +164,7 @@ components:
     OperationKind:
       type: string
       enum:
-        ["SET_MODULE_FIRMWARE", "SET_MODULE_FIRMWARE_ALL", "SET_PROJECT_CONFIG"]
+        ["SET_MODULE_FIRMWARE", "SET_MODULE_FIRMWARE_ALL"]
       description: The kind of the long running operation.
     OperationList:
       type: object
@@ -186,7 +186,6 @@ components:
       oneOf:
         - $ref: "#/components/schemas/OperationStateSetModuleFirmware"
         - $ref: "#/components/schemas/OperationStateSetModuleFirmwareAll"
-        - $ref: "#/components/schemas/OperationStateSetProjectConfig"
     OperationStateSetModuleFirmware:
       type: object
       properties:
@@ -281,39 +280,7 @@ components:
           type: string
           enum: ["UNSPECIFIED", "QUEUED", "IN_PROGRESS", "SUCCEEDED", "FAILED"]
           description: The current state of the firmware update for this module slot.
-    OperationStateSetProjectConfig:
-      type: object
-      properties:
-        kind:
-          type: string
-          const: "SET_PROJECT_CONFIG"
-        state:
-          type: string
-          enum: ["UNSPECIFIED", "IN_PROGRESS", "SUCCEEDED", "FAILED"]
-        total_steps:
-          type: integer
-          format: int64
-          description: The total number of steps in the deploy process.
-          example: 10
-        current_step:
-          $ref: "#/components/schemas/OperationStateSetProjectConfigCurrentStep"
-        timestamp:
-          type: string
-          format: date-time
-          maxLength: 1023
-          description: The timestamp of when the deployment finished (succeeded or failed), formatted as ISO 8601 when available. Empty string when no final timestamp is available yet.
-        failure_message:
-          type: string
-          maxLength: 1024
-          pattern: "^.*$"
-          description: Error message if the deployment failed. Only present when state is FAILED.
-      required:
-        - kind
-        - state
-        - total_steps
-        - current_step
-        - timestamp
-    OperationStateSetProjectConfigCurrentStep:
+    ProjectStateCurrentStep:
       type: object
       properties:
         number:
@@ -346,11 +313,28 @@ components:
           $ref: "#/components/schemas/ProjectConfigurationFile"
       description: |-
         Multipart form data for uploading a system bus configuration project file.
+    ProjectStateDeployProcess:
+      type: object
+      description: |-
+        The deployment process information.
+      properties:
+        total_steps:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total possible deployment steps, retained after completion. Some steps may be skipped.
+        current_step:
+          $ref: "#/components/schemas/ProjectStateCurrentStep"
+      required:
+        - total_steps
+        - current_step
     ProjectState:
       type: object
       description: |-
         The deployment state of the project configuration.
       properties:
+        deploy_process:
+          $ref: "#/components/schemas/ProjectStateDeployProcess"
         deploy_state:
           $ref: "#/components/schemas/ProjectStateDeployState"
       required:
@@ -368,8 +352,12 @@ components:
           maxLength: 1023
           format: date-time
           description: The timestamp of the last (failed or successfully) finished deploy process.
+        failure_message:
+          type: string
+          description: Error message when the deployment failed, if available.
       required:
         - state
+        - timestamp
   securitySchemes:
     OAuth2:
       type: oauth2
@@ -416,6 +404,8 @@ paths:
       description: |-
         Upload and deploy a project configuration file to the device.
         The file should be in the required format for device configuration.
+        Poll GET /project/state for progress and the final result. The state
+        describes the latest deployment and is reset when another deployment starts.
       operationId: create_project_configuration
       requestBody:
         required: true
@@ -424,21 +414,12 @@ paths:
             schema:
               $ref: "#/components/schemas/ProjectConfigurationUpload"
       responses:
+        "200":
+          description: Project configuration deployed successfully.
         "202":
           description: |-
-            Project configuration accepted. The system bus is configured, a possible sub bus configuration continues in background.
-            Progress and result are available via the returned operation.
-          headers:
-            Location:
-              schema:
-                type: string
-                pattern: "^.*$"
-                maxLength: 255
-              description: URL of the operation resource to poll for status.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/LroAcceptedResponse"
+            The system bus is configured; sub bus configuration continues in the background.
+            Poll GET /project/state for progress and the final result.
         "400":
           description: Invalid project file
           content:
@@ -460,7 +441,8 @@ paths:
         - project
       summary: Retrieve the current state of the project configuration
       description: |-
-        This endpoint can be used to find out the current state of the project configuration.
+        Returns the latest project deployment's progress, final result, and any
+        available failure message. Progress is retained until another deployment starts.
       operationId: get_project_state
       responses:
         "200":
